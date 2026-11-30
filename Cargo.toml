@@ -1,6 +1,6 @@
 [package]
 name = "odf-crypto"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "LibreOffice-faithful encryption for ODF packages (.odt, .ods, .odp): detect it, decrypt it, write it"
 rust-version = "1.88"
@@ -34,16 +34,17 @@ categories = ["cryptography", "parser-implementations"]
 #   - src/**/*.rs must include the *_tests.rs files and test_support.rs. They are
 #     pulled in by `#[cfg(test)] #[path = "..."] mod tests;`, so without them the
 #     published crate fails `cargo test` with "couldn't read src/classify_tests.rs".
-#     Dropping those and the goldens takes the tarball from 350K to 180K and
-#     leaves a crate that distro packagers, `cargo vendor` audits and anyone
-#     checking the LibreOffice-fidelity claim cannot run. Not a trade worth 170K.
+#     They and the `.odt` fixtures are 482K of the tarball's 1.0 MiB unpacked
+#     (407.5 KiB compressed, measured at 0.1.2). Dropping them leaves a crate
+#     that distro packagers, `cargo vendor` audits and anyone checking the
+#     LibreOffice-fidelity claim cannot run. Not a trade worth the size.
 #   - tests/goldens/*.odt are what `test_support::load_golden` reads, so they
 #     follow the tests.
 #   - LICENSE-* are not auto-included (that only happens for `license-file`, and
 #     this crate uses an SPDX `license` expression). Both licences require the
 #     text to travel with the copy: MIT's notice clause, Apache-2.0 section 4(a).
 #   - examples/encrypt_for_validation.rs is NOT load-bearing -- cargo warns and
-#     packages happily without it. Kept anyway: dropping it saves 8K of 350K and
+#     packages happily without it. Kept anyway: dropping it saves 4K of 1.0 MiB and
 #     buys a warning on every publish, because the [[example]] table below would
 #     then declare a target the tarball does not contain.
 #
@@ -94,14 +95,24 @@ rustdoc-args = ["--cfg", "docsrs"]
 # accurate claim; "no inflate dependency" was not.
 #
 # Reproduce both figures with:
-#   cargo tree --locked -e no-dev --prefix none [--features crypto-ops] \n#     | grep -v '(\*)' | sort -u | wc -l
+#   cargo tree --locked -e no-dev --prefix none [--features crypto-ops] \
+#     | grep -v '(\*)' | sort -u | wc -l
 default = []
 
-# Everything past detection: `decrypt` and `encrypt`.
+# The `odf-crypto` binary. Default OFF: a library consumer must not pay for an
+# argument parser or a terminal crate to link `classify`.
+#
+# `cargo install odf-crypto --features cli` is the install line. Making it a
+# default would put rpassword in front of every library consumer, and
+# `cargo install` on a library is not the common path anyway.
+cli = ["crypto-ops", "dep:rpassword", "dep:clap", "dep:serde_json", "dep:ctrlc"]
+
+# Everything past detection: `decrypt`, `encrypt`, their streaming `*_to` forms
+# and `reencrypt_to`.
 #
 # This was two features, `decrypt` and `encrypt` with `encrypt = ["decrypt"]`.
 # They were collapsed because the split earned nothing it cost. Both pulled an
-# identical dependency graph -- the 34-crate saving is this feature versus the
+# identical dependency graph -- the 39-crate saving is this feature versus the
 # default, never one direction versus the other -- and a consumer that never
 # calls `encrypt` has it eliminated at link time regardless. What the split did
 # produce was a third build configuration in which a bound could be dead in
@@ -111,14 +122,6 @@ default = []
 #
 # Named for what it gates, which is not only ciphers: pbkdf2 and argon2 are
 # KDFs, sha1/sha2 are hashes, hmac is a MAC, and miniz_oxide is compression.
-# The `odf-crypto` binary. Default OFF: a library consumer must not pay for an
-# argument parser or a terminal crate to link `classify`.
-#
-# `cargo install odf-crypto --features cli` is the install line. Making it a
-# default would put rpassword in front of every library consumer, and
-# `cargo install` on a library is not the common path anyway.
-cli = ["crypto-ops", "dep:rpassword", "dep:clap", "dep:serde_json", "dep:ctrlc"]
-
 crypto-ops = [
     "dep:sha1",
     "dep:sha2",
@@ -151,12 +154,12 @@ thiserror = "2"
 # feature unification: still valid DEFLATE, different bytes.
 zip = { version = "9.1.3", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
-# Not gated behind `decrypt`: this is the crate's only zeroizing primitive, so
-# it's unconditional rather than following the optional-dependency pattern
+# Not gated behind `crypto-ops`: this is the crate's only zeroizing primitive,
+# so it's unconditional rather than following the optional-dependency pattern
 # below. Its own zeroize-on-drop replaces the direct `zeroize` dependency this
 # crate used to carry.
-# alloc only: this crate needs Dynamic<Vec<u8>> for password/key material, not
-# the encoding/rand/ct-eq extras EFV and DebitLeft pull in for their own use.
+# alloc only: this crate needs `Dynamic` and `Fixed` for password and key
+# material, not secure-gate's encoding, rand, ct-eq, serde or sealed extras.
 #
 # A caret requirement since 0.1.1, like every other dependency here. Through
 # 0.1.0 it was pinned with `=`, for two reasons.
@@ -175,7 +178,10 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 # compatible fix release, which is where a yank is meant to send people, and the
 # exact pin cost every consumer the ability to take 0.9.1 without a new
 # odf-crypto release.
-secure-gate = { version = "0.9", default-features = false, features = [
+#
+# 0.1.2 moved it from "0.9" to "0.10". A caret over a 0.x version stops at the
+# next minor, so each secure-gate minor still needs a release here.
+secure-gate = { version = "0.10", default-features = false, features = [
     "alloc",
 ] }
 
@@ -183,7 +189,7 @@ secure-gate = { version = "0.9", default-features = false, features = [
 # which wipes the hash core's state and its buffer of not-yet-compressed input
 # on drop, and hmac's covers the ipad/opad cores that hold the HMAC key state.
 # Those are password and start-key bytes on every path here (`kdf::start_key`,
-# PBKDF2-HMAC-SHA1 in `decrypt`). The 0.10 line had no such feature, so all of
+# PBKDF2-HMAC-SHA1 in `decrypt`). The digest 0.10 line had no such feature, so all of
 # it was freed unwiped. `default-features = false` drops sha1/sha2's `oid`.
 # sha1 0.10's `compress` feature is gone: `block_api::compress`, which
 # `kdf::staroffice_sha1` needs, is public unconditionally in 0.11.
@@ -238,9 +244,10 @@ crc32fast = { version = "1", optional = true }
 cfb-mode = { version = "0.8", optional = true, features = ["zeroize"] }
 miniz_oxide = { version = "0.8", optional = true }
 
-# Non-echoing password prompt, for the `cli` feature only. Pulls libc,
-# rtoolbox and windows-sys; libc is already in the crypto-ops graph. The
-# alternative is echoing a password to the terminal, which is not one.
+# Non-echoing password prompt, for the `cli` feature only. Pulls rtoolbox, and
+# with it windows-sys on Windows or libc on Unix; libc is already in the
+# crypto-ops graph there. The alternative is echoing a password to the
+# terminal, which is not one.
 rpassword = { version = "7", optional = true }
 
 # Ctrl-C for the `cli` feature only: the handler cancels the run through the
@@ -249,6 +256,8 @@ rpassword = { version = "7", optional = true }
 # exits at once (key derivation cannot be interrupted). A hard kill still
 # leaves it: an OS-deleted temp needs a raw call this crate's
 # `unsafe_code = "forbid"` rules out. See README, "The CLI".
+# Pinned exactly: it was approved at this version in the streaming arc
+# (docs/plans/odf-streaming-2026-10-15.md, S8).
 ctrlc = { version = "=3.5.2", optional = true }
 
 # Builder API, not `derive`, and no `wrap_help`. Measured: derive is 21 crates,
@@ -271,10 +280,19 @@ clap = { version = "4", optional = true, default-features = false, features = [
 serde_json = { version = "1", optional = true }
 
 # PBKDF2 at 100k iterations and Argon2id at m=64 MiB are unusably slow in an
-# unoptimised build - the suite goes from under a second to ~90. Optimise the
+# unoptimised build - when this was added the suite went from under a second
+# to ~90 (it has grown since; the ratio was not re-measured). Optimise the
 # dependency graph only; the crate itself stays unoptimised and debuggable.
 [profile.dev.package."*"]
 opt-level = 3
+
+# required-features is load-bearing, exactly as it is for the example below:
+# without it a default `cargo test` tries to build a binary that calls
+# odf_crypto::decrypt, which does not exist in that configuration.
+[[bin]]
+name = "odf-crypto"
+path = "src/bin/odf-crypto.rs"
+required-features = ["cli"]
 
 # Without this, `cargo test` (which builds every example target by default)
 # tries to compile encrypt_for_validation.rs even when "crypto-ops" is off, and
@@ -282,26 +300,10 @@ opt-level = 3
 # symbol only exists behind #[cfg(feature = "crypto-ops")] (src/lib.rs).
 # required-features tells Cargo to skip the target instead when the feature
 # set doesn't satisfy it.
-# required-features is load-bearing, exactly as it is for the example below:
-# without it `cargo test --no-default-features` tries to build a binary that
-# calls odf_crypto::decrypt, which does not exist in that configuration.
-[[bin]]
-name = "odf-crypto"
-path = "src/bin/odf-crypto.rs"
-required-features = ["cli"]
-
 [[example]]
 name = "encrypt_for_validation"
 required-features = ["crypto-ops"]
 
-# Enforcement lives here rather than in RUSTFLAGS: a lint set in RUSTFLAGS
-# applies to every crate Cargo compiles, dependencies included, so a new warning
-# in quick-xml would fail the build over code nobody here can edit. The [lints]
-# table applies to this package alone.
-#
-# All `warn`, never `deny`. CI already escalates -- `cargo clippy ... -- -D
-# warnings` and RUSTDOCFLAGS: -D warnings -- so these are hard failures there
-# while a work-in-progress `cargo check` stays usable locally.
 [dev-dependencies]
 # The reference the streaming GCM is proved against (`stream_tests.rs`,
 # `decrypt_tests.rs`). Dev-only since rc.15: no runtime path uses it.
@@ -313,6 +315,14 @@ aes-gcm = { version = "0.10", features = ["zeroize"] }
 # no `-e no-dev` crate count. Pinned, as a test's instrument should be.
 peak_alloc = "=0.3.0"
 
+# Enforcement lives here rather than in RUSTFLAGS: a lint set in RUSTFLAGS
+# applies to every crate Cargo compiles, dependencies included, so a new warning
+# in quick-xml would fail the build over code nobody here can edit. The [lints]
+# table applies to this package alone.
+#
+# All `warn`, never `deny`, bar `unsafe_code`, which is `forbid`. CI already escalates -- `cargo clippy ... -- -D
+# warnings` and RUSTDOCFLAGS: -D warnings -- so these are hard failures there
+# while a work-in-progress `cargo check` stays usable locally.
 [lints.rust]
 missing_docs = "warn"
 unsafe_code = "forbid"
@@ -329,7 +339,8 @@ private_doc_tests = "warn"
 
 [lints.clippy]
 # Named individually, not via `pedantic = "warn"`: that group drags in
-# doc_markdown, whose 21 hits here are mostly the prose word "LibreOffice".
+# doc_markdown, whose 145 hits here (measured at 0.1.2) are mostly the prose
+# word "LibreOffice", which is 120 of them.
 missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 too_long_first_doc_paragraph = "warn"

@@ -11,6 +11,34 @@ Finding ids (`A1`–`A10`, `B1`–`B7`, `C1`–`C7`, `D1`–`D7`) index into
 [the audit](docs/audits/classify-lo-fidelity-2026-09-01.md), which carries the
 LibreOffice citation and a reproduction for each.
 
+## [0.1.2] - Unreleased
+
+### Changed
+
+**The `secure-gate` requirement is `"0.10"`, up from `"0.9"`.** No API change
+and no source change: the public API, the streaming API, their errors and the
+output bytes are those of `0.1.1`.
+
+- **Why a release.** A caret requirement over a 0.x version stops at the next
+  minor, so `"0.9"` could not resolve to 0.10.0, and secure-gate's
+  `SECURITY.md` ends fixes for 0.9.x once 0.10.0 ships.
+- **None of 0.10.0's five breaking changes reaches this crate.** Four concern
+  the `sealed` types and their hidden plumbing, and this crate enables `alloc`
+  only. The fifth makes `Dynamic::new_with` and its relatives generic over
+  `Vec<u8>` and `[u8]`, so a call naming neither shape stops compiling. Every
+  call here names one: the four `new_with` calls in `src/kdf.rs` and
+  `src/ms1252.rs` go through the `PasswordDigest` and `PasswordBytes` aliases,
+  and the one `Dynamic::new` in `src/kdf.rs` carries a turbofish. Checked by
+  grep and by building all three configurations unchanged.
+- **The lockfile moves `secure-gate` 0.9.0 to 0.10.0** and nothing else. Crate
+  counts are unchanged.
+- **`Cargo.toml`'s comments were checked against the tree and corrected.** No
+  setting changed. The stale ones: the tarball sizes, the feature-split saving
+  (39 crates, not 34), `rpassword`'s dependencies per target, the
+  `doc_markdown` hit count, and a note naming a feature that no longer exists.
+  The `crypto-ops`, `[[example]]` and `[lints]` comments each sat above a
+  different table and were moved to their own.
+
 ## [0.1.1] - 2026-11-14
 
 ### Changed
